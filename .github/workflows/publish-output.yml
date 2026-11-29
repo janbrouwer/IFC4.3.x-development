@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   publish:
-    if: ${{ github.server_url == 'https://github.com' && github.repository == 'buildingSMART/IFC4.x-development' }}
+    if: ${{ github.server_url == 'https://github.com' && github.repository == 'janbrouwer/IFC4.3.x-development' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
@@ -24,29 +24,12 @@ jobs:
       TRANSLATIONS_SRC_DIR: ${{ github.workspace }}/translations/translations
       TRANSLATIONS_BUILD_DIR: ${{ github.workspace }}/translations-build
       PO_HASH_PATH: ${{ github.workspace }}/translations-build/po_hash_map.json
+      PYTHONHASHSEED: "0"
       PYTHONUNBUFFERED: "1"
 
     steps:
-      - name: Set target site directory
-        shell: bash
-        run: |
-          set -euxo pipefail
-
-          case "${GITHUB_REF_NAME}" in
-            ifc4.3-main)
-              echo "TARGET_SITE_DIR=${GITHUB_WORKSPACE}/output-repo/IFC/DEV/IFC4_3/HTML" >> "$GITHUB_ENV"
-              ;;
-            ifc4.4-main)
-              echo "TARGET_SITE_DIR=${GITHUB_WORKSPACE}/output-repo/IFC/DEV/IFC4_4/HTML" >> "$GITHUB_ENV"
-              ;;
-            *)
-              echo "Unsupported branch: ${GITHUB_REF_NAME}"
-              exit 1
-              ;;
-          esac
-
-          # edit links follow the published branch; the preview's edits go to main
-          echo "REPO_BRANCH=${GITHUB_REF_NAME/%-preview/-main}" >> "$GITHUB_ENV"
+      - name: Set edit link branch
+        run: echo "REPO_BRANCH=ifc4.3-main" >> "$GITHUB_ENV"
 
       - name: Check out source repository
         uses: actions/checkout@v4
@@ -54,16 +37,16 @@ jobs:
           path: ifc43
           fetch-depth: 0
 
-      - name: Capture source commit message
-        working-directory: ifc43
-        shell: bash
-        run: |
-          set -euxo pipefail
-          {
-            echo "SOURCE_COMMIT_MESSAGE<<EOF"
-            git log -1 --pretty=%B
-            echo "EOF"
-          } >> "$GITHUB_ENV"
+      # The tooling lives in its own repository and is checked out where code/
+      # used to be, so paths and working directories stay the same.
+      - name: Check out tooling
+        uses: actions/checkout@v4
+        with:
+          repository: janbrouwer/IFC4.x-tooling
+          ref: split-main
+          path: ifc43/code
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Check out sample models
         uses: actions/checkout@v4
@@ -79,14 +62,6 @@ jobs:
           ref: translations
           path: translations
           fetch-depth: 1
-
-      - name: Check out output repository
-        uses: actions/checkout@v4
-        with:
-          repository: buildingSMART/Standards-builds
-          path: output-repo
-          fetch-depth: 1
-          token: ${{ secrets.OUTPUT_2_TOKEN }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -124,6 +99,15 @@ jobs:
         run: |
           set -euxo pipefail
           python -m generators ../schemas/ifc4x3_add2.uml --output ../output
+
+      # The change log compares with the earlier IFC releases. They are downloaded from
+      # Standards-builds (read only).
+      - name: Fetch earlier IFC releases
+        working-directory: ifc43/code
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python fetch_reference_schemas.py ..
 
       - name: Determine EXPRESS parse cache key
         id: parse-cache-key
@@ -182,25 +166,9 @@ jobs:
           set -euxo pipefail
           python -m generators.html --output ../output/html -j 4
 
-      - name: Sync site into output repository
-        shell: bash
-        run: |
-          set -euxo pipefail
-          mkdir -p "$TARGET_SITE_DIR"
-          rsync -a --delete "${GITHUB_WORKSPACE}/ifc43/output/html/" "${TARGET_SITE_DIR}/"
-
-      - name: Commit and push output
-        working-directory: output-repo
-        shell: bash
-        run: |
-          set -euxo pipefail
-          git config user.name "bSI-Bot"
-          git config user.email ${{ secrets.BSI_BOT_EMAIL }}
-          git add -A "${TARGET_SITE_DIR}"
-          if git diff --cached --quiet; then
-            echo "No output changes to commit."
-            exit 0
-          fi
-          git commit -m "${SOURCE_COMMIT_MESSAGE}"
-          git pull --rebase --autostash
-          git push
+      - name: Upload built output
+        uses: actions/upload-artifact@v4
+        with:
+          name: ifc43-output
+          path: ifc43/output
+          retention-days: 7
